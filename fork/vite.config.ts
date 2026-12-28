@@ -10,6 +10,7 @@ const SWAPS = {
   '/src/dashboard/pages/Settings.tsx': '/src/dashboard/fork/Settings.tsx',
   '/src/dashboard/components/VisitorModal.tsx': '/src/dashboard/fork/VisitorModal.tsx',
   '/src/dashboard/components/BotAnalytics.tsx': '/src/dashboard/fork/BotAnalytics.tsx',
+  '/src/dashboard/components/Toolbar.tsx': '/src/dashboard/fork/Toolbar.tsx',
 };
 
 function forkSwaps(): Plugin {
