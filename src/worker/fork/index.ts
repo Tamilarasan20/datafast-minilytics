@@ -7,6 +7,7 @@ import { makeCtx } from '../stats';
 import { statsBreakdownApi, statsOverviewApi } from './api-stats';
 import { crawlerStats, handleCrawlerApi, parseCrawlerQuery } from './crawlers';
 import { handleMcp } from './mcp-key';
+import { withPeople } from './people';
 import { forgetSiteReplays, getReplaySettings, listReplays, removeReplay, replayConfig, replayPart, replayParts, replayUpload, saveReplaySettings } from './replay';
 
 // This fork's Worker: its own routes first, everything else goes to upstream's app untouched. See FORK.md.
@@ -63,6 +64,12 @@ app.delete('/api/sites/:id', async (c) => {
   }
   return res;
 });
+
+// The dashboard's numbers, without likely bots when the "Real people" switch is on.
+const people = withPeople(upstream.fetch);
+for (const base of ['/api/sites/:id', '/api/share/:token']) {
+  for (const p of ['overview', 'breakdown', 'customers', 'visitors', 'funnels/:fid/stats']) app.get(`${base}/${p}`, people);
+}
 
 app.all('*', toUpstream);
 
