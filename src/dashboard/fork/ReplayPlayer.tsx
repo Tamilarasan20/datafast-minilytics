@@ -45,8 +45,12 @@ async function readPart(url: string): Promise<ReplayEvent[]> {
   if (!res.ok) throw new Error(res.status === 404 ? 'This recording was deleted.' : 'The recording could not be loaded. Try again.');
   const bytes = new Uint8Array(await res.arrayBuffer());
   const zipped = bytes[0] === 0x1f && bytes[1] === 0x8b;
-  const text = zipped ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text() : new TextDecoder().decode(bytes);
-  return JSON.parse(text);
+  try {
+    const text = zipped ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text() : new TextDecoder().decode(bytes);
+    return JSON.parse(text);
+  } catch {
+    throw new Error('This recording arrived damaged and can’t be played.');
+  }
 }
 
 async function loadEvents(base: string): Promise<ReplayEvent[]> {

@@ -11,7 +11,7 @@
   var endpoint = script.getAttribute('data-api') || host + '/api/replay';
 
   var cfg = null, agreed = false, stopped = false, sid = null, stopRecord = null;
-  var pageStart = Date.now(), seq = 0, tries = 0, sending = false;
+  var pageStart = Date.now(), seq = 0, tries = 0, sending = false, plain = false;
   var buffer = [], size = 0, retry = null, lastAction = Date.now(), timer = 0;
   var FLUSH = 5000, IDLE = 5 * 60000, BEACON = 60000, MAX_BUFFER = 8 * 1024 * 1024;
 
@@ -140,7 +140,7 @@
     return endpoint + '?w=' + encodeURIComponent(siteId) + '&s=' + encodeURIComponent(sid) + '&p=' + pageStart + '&n=' + n;
   }
   function pack(json) {
-    if (!w.CompressionStream) return Promise.resolve(new Blob([json], { type: 'text/plain' }));
+    if (plain || !w.CompressionStream) return Promise.resolve(new Blob([json], { type: 'text/plain' }));
     return new Response(new Blob([json]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()
       .then(function (b) { return new Blob([b], { type: 'text/plain' }); }); // text/plain: no extra preflight request
   }
@@ -149,6 +149,7 @@
     var piece = retry || take();
     if (!piece) return;
     sending = true;
+    var again = false;
     retry = piece; // kept until it has arrived: a recording with a hole can't be played
     pack(piece.json)
       .then(function (blob) {
@@ -156,11 +157,12 @@
       })
       .then(function (r) {
         if (r.ok) { retry = null; tries = 0; }
+        else if (r.status === 422 && !plain) plain = again = true; // something here damages gzip: use JSON from now on
         else if (r.status !== 409 && r.status < 500) end();
         else if (++tries > 3) end();
       })
       .catch(function () { if (++tries > 3) end(); })
-      .then(function () { sending = false; });
+      .then(function () { sending = false; if (again) flush(); });
   }
   // The page is going away: no time to compress, so send the tail as it is when it fits.
   function last() {

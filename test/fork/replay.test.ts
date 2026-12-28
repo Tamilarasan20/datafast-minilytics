@@ -151,6 +151,21 @@ describe('session replay', () => {
     quiet.mockRestore();
   });
 
+  it('refuses a damaged piece without storing or counting it', async () => {
+    const { settings, send, visit, count } = await setup();
+    await settings();
+    visit();
+    const quiet = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const zip = new Uint8Array(await new Response(new Blob(['[1]']).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+    expect((await send(zip.filter((b) => b < 0x80))).status).toBe(422); // read as text, other bytes dropped
+    expect((await send(new TextDecoder().decode(zip))).status).toBe(422); // … or replaced
+    expect((await send('[1')).status).toBe(422);
+    expect([files.size, count('replays'), count('replay_parts')]).toEqual([0, 0, 0]);
+    expect((await send(zip)).status).toBe(202);
+    expect((await send('[1]', { n: 1 })).status).toBe(202);
+    quiet.mockRestore();
+  });
+
   it('shows recordings to the owner of that site only', async () => {
     const { call, cookie, settings, send, visit } = await setup();
     await settings();
