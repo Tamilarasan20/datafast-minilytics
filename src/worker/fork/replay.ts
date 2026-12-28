@@ -109,9 +109,15 @@ export async function replayConfig(c: Context<AppEnv>) {
   return c.json({ on: true, sample, maskText, exclude, wait: needsConsent(c, consent), maxMs: MAX_VISIT_MS });
 }
 
+/** Something on the visitor's side can treat gzip as text and drop bytes, which always breaks its first two (1f 8b). */
+function isWhole(body: ArrayBuffer): boolean {
+  const b = new Uint8Array(body);
+  return (b[0] === 0x1f && b[1] === 0x8b) || (b[0] === 0x5b && b[b.length - 1] === 0x5d); // gzip, or [ … ]
+}
+
 /**
  * One piece of a recording: POST /api/replay?w=<site>&s=<session>&p=<page start ms>&n=<sequence>, body = events (gzip or JSON).
- * 409 = the visit isn't known yet, try again. Any other 4xx = stop recording.
+ * 409 = the visit isn't known yet, try again. 422 = arrived damaged, send it again as JSON. Any other 4xx = stop recording.
  */
 export async function replayUpload(c: Context<AppEnv>) {
   const { s, p, n } = c.req.query();
@@ -122,6 +128,10 @@ export async function replayUpload(c: Context<AppEnv>) {
   const body = await c.req.arrayBuffer();
   if (!body.byteLength) return c.body(null, 400);
   if (body.byteLength > MAX_PART_BYTES) return c.body(null, 413);
+  if (!isWhole(body)) {
+    console.warn(`replay: damaged piece refused for site ${ok.site.id}`);
+    return c.body(null, 422);
+  }
 
   const db = c.env.DB;
   const now = Date.now();
