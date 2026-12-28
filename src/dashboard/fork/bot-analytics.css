@@ -1,0 +1,10 @@
+/* Upstream's crawler card uses fixed light colours in places, so dark mode put near-white text on white.
+   The crawler icons keep their white tiles: some logos are black. */
+.dark [aria-label='Crawler traffic'] button[aria-pressed='true'].bg-white,
+.dark [aria-label='Crawler traffic'] [role='dialog'].bg-white { background-color: rgb(var(--surface)); }
+.dark [aria-label='Crawler traffic'] .recharts-cartesian-grid line { stroke: rgb(var(--zinc-100)); }
+/* Recharts sets these inline. */
+.dark [aria-label='Crawler traffic'] .recharts-default-tooltip {
+  background-color: rgb(var(--surface)) !important;
+  border-color: rgb(var(--zinc-200)) !important;
+}
