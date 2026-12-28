@@ -46,6 +46,22 @@ Unknown user agents are ignored, and up to 100 hits can be sent at once as `{"hi
 what each request *claims* to be (user agents aren't verified against the companies' IP ranges), and Google answers
 in Gemini mostly fetch as the regular Googlebot, so Gemini's "AI answers" count is partial.
 
+## Session replay
+
+Off by default. Settings → Session replay turns it on per site; recordings appear in a visitor's profile (never on shared dashboards).
+
+- `public/js/replay.js` is the recorder. It loads rrweb (`public/js/rrweb-*.js`, MIT, copied from npm 2.4.2) only when it may record.
+- What visitors type is always hidden, and page text is too unless the setting is changed. `data-ml-block` hides a whole element.
+- Limits: 5 MB and 30 minutes per visit, 500 MB per site and day, 7 days kept (`src/worker/fork/replay.ts`).
+- `migrations/0100_fork_replay.sql` holds the settings and the list of recordings.
+
+Recordings are stored in an R2 bucket of a separate Cloudflare account, so the Worker uses R2's S3 API instead of a binding:
+
+1. In that account, create a private bucket with a lifecycle rule that deletes objects after 7 days.
+2. Create an R2 API token with **Object Read & Write** on that bucket only.
+3. Add three secrets to the `minilytics` Worker: `REPLAY_S3_URL` (`https://<account id>.r2.cloudflarestorage.com/<bucket>`),
+   `REPLAY_S3_KEY_ID` and `REPLAY_S3_SECRET`. Until they are there, replay can't be turned on.
+
 ## Ask an AI assistant (MCP)
 
 Every site has a read-only [MCP](https://modelcontextprotocol.io) server at `https://YOUR-HOST/api/mcp`, authenticated with
