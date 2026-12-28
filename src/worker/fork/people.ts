@@ -1,5 +1,5 @@
 import type { Context } from 'hono';
-import { PEOPLE_FILTER, PEOPLE_VALUE } from '../../shared/fork/people';
+import { BOTS_FILTER, BOTS_SHOWN } from '../../shared/fork/people';
 import type { AppEnv } from '../env';
 
 /** A recording at least this long shows someone was there, even if the visit's time was lost (it happens on phones). */
@@ -18,7 +18,7 @@ const SLOT_FILTER = 'referrer_domain';
 const SLOT_SQL = 's.referrer_domain IS NULL';
 
 /**
- * Upstream joins visits into every query as soon as there is a filter. So the switch is sent on as a filter upstream knows,
+ * Upstream joins visits into every query as soon as there is a filter. So this is sent on as a filter upstream knows,
  * and the condition it writes for that one is replaced by PEOPLE_SQL on the way to the database.
  */
 function peopleDb(db: D1Database, onlyFilter: boolean) {
@@ -40,18 +40,17 @@ function peopleDb(db: D1Database, onlyFilter: boolean) {
   return { db: proxy, replaced: () => replaced };
 }
 
-/** The request's filters when the switch is on, without the switch; null when it's off. */
+/** The request's own filters when likely bots are left out (the default); null when everyone was asked for. */
 function otherFilters(raw: string | undefined): Record<string, unknown> | null {
-  if (!raw) return null;
   try {
-    const { [PEOPLE_FILTER]: on, [SLOT_FILTER]: _, ...rest } = JSON.parse(raw);
-    return on === PEOPLE_VALUE ? rest : null;
+    const { [BOTS_FILTER]: bots, [SLOT_FILTER]: _, ...rest } = JSON.parse(raw || '{}');
+    return bots === BOTS_SHOWN ? null : rest;
   } catch {
-    return null;
+    return {}; // upstream reads broken filters as none
   }
 }
 
-/** Hands a stats request to upstream (which checks access), leaving out likely bots when the switch is on. */
+/** Hands a stats request to upstream (which checks access), leaving out likely bots unless everyone was asked for. */
 export const withPeople = (forward: (req: Request, env: AppEnv['Bindings'], ctx: Context['executionCtx']) => Response | Promise<Response>) =>
   async (c: Context<AppEnv>) => {
     const rest = otherFilters(c.req.query('filters'));
