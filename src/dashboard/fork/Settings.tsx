@@ -2,8 +2,9 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Code } from '../components/Copy';
 import { api, type Site } from '../lib/api';
 import { Settings as Upstream } from '../pages/Settings';
+import { ReplaySettings } from './ReplaySettings';
 
-/** Stands in for pages/Settings (see fork/vite.config.ts): the same page, with the API-key MCP setup under it. */
+/** Stands in for pages/Settings (see fork/vite.config.ts): the same page, with session replay and the API-key MCP setup under it. */
 export function Settings({ siteId }: { siteId: string }) {
   const [site, setSite] = useState<Site | null>(null);
   useEffect(() => {
@@ -30,6 +31,9 @@ function Section({ title, desc, children }: { title: string; desc: string; child
 function ForkSections({ site, origin }: { site: Site; origin: string }) {
   return (
     <div className="mx-auto -mt-3 max-w-3xl space-y-5 px-4 pb-8 sm:-mt-7 sm:pb-12">
+      <Section title="Session replay" desc="Watch how visitors move through your website. Recordings are deleted after 7 days.">
+        <ReplaySettings site={site} origin={origin} />
+      </Section>
       <Section
         title="AI assistants (MCP)"
         desc="Ask Claude, Cursor or any MCP client about this site's traffic, revenue, funnels and AI crawlers. Read-only; it uses this site's API key."

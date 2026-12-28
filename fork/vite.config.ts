@@ -8,6 +8,7 @@ import upstream from '../vite.config';
  */
 const SWAPS = {
   '/src/dashboard/pages/Settings.tsx': '/src/dashboard/fork/Settings.tsx',
+  '/src/dashboard/components/VisitorModal.tsx': '/src/dashboard/fork/VisitorModal.tsx',
 };
 
 function forkSwaps(): Plugin {
