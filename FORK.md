@@ -29,18 +29,13 @@ and deploys to Cloudflare. If anything fails, `main` and the live site don't cha
 
 ## AI crawlers (AI visibility)
 
-The dashboard's **AI crawlers** card shows which AI assistants, search crawlers and training bots read your pages, split
-into three tabs:
-
-- **AI answers**: fetched live because someone asked an AI a question (ChatGPT-User, Claude-User, Perplexity-User, DuckAssistBot…)
-- **Indexing**: search crawlers building the index AI answers draw on (OAI-SearchBot, Claude-SearchBot, PerplexityBot, Googlebot, Bingbot…)
-- **Training**: crawlers collecting data to train models (GPTBot, ClaudeBot, Amazonbot, Meta-ExternalAgent, CCBot…)
-
-Each tab has a daily chart per crawler or per page, a crawler/page filter and a ranked list. The full list of
-user agents is in `src/shared/fork/crawlers.ts`.
+The dashboard shows crawlers with upstream's **Bot analytics** card (`/api/v1/bots`). This fork's older card did the same and
+was removed, but its data is still collected and kept in `crawler_hits`, with history from before upstream had the feature.
+It's available from the MCP tool `get_ai_crawlers` and `GET /api/sites/:id/crawlers` (signed in). The card itself is in git
+history: `src/dashboard/fork/CrawlersCard.tsx`. The user agents it knows are in `src/shared/fork/crawlers.ts`.
 
 Crawlers don't run JavaScript, so the tracker can't see them: your server reports them with the site's API key.
-the end of Settings → AI crawlers has a copy-paste Vercel middleware; from any other server:
+To report a hit:
 
 ```bash
 curl -X POST https://YOUR-HOST/api/v1/crawlers -H "Authorization: Bearer ml_..." -H "Content-Type: application/json" \

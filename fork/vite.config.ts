@@ -3,11 +3,10 @@ import { mergeConfig, type Plugin } from 'vite';
 import upstream from '../vite.config';
 
 /**
- * Upstream's build, with two of its components replaced by the wrappers in src/dashboard/fork, so upstream's own files
+ * Upstream's build, with the components below replaced by the wrappers in src/dashboard/fork, so upstream's own files
  * never have to be edited. The wrappers themselves still get the originals.
  */
 const SWAPS = {
-  '/src/dashboard/components/BotAnalytics.tsx': '/src/dashboard/fork/BotAnalytics.tsx',
   '/src/dashboard/pages/Settings.tsx': '/src/dashboard/fork/Settings.tsx',
 };
 
