@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { PEOPLE_FILTER, PEOPLE_VALUE } from '../../src/shared/fork/people';
+import { BOTS_FILTER, BOTS_SHOWN } from '../../src/shared/fork/people';
 import { forgetAllSites, type Env } from '../../src/worker/env';
 import worker from '../../src/worker/fork/index';
 import { d1, schemaDb } from '../helpers/sqlite-d1';
@@ -53,14 +53,17 @@ async function setup() {
   return { db, call, get };
 }
 
-const ON = { [PEOPLE_FILTER]: PEOPLE_VALUE };
+const ON = undefined; // the default
+const OFF = { [BOTS_FILTER]: BOTS_SHOWN };
 const REAL = ['browsed', 'buyer', 'clicked', 'goal', 'recorded', 'stayed'];
 
 describe('real people', () => {
   it('counts everyone while the switch is off', async () => {
     const { get } = await setup();
-    expect((await get('overview')).current.visitors).toBe(9);
-    expect((await get('overview', { [PEOPLE_FILTER]: 'nope' })).current.visitors).toBe(9);
+    expect((await get('overview', OFF)).current.visitors).toBe(9);
+    expect((await get('breakdown?dim=os', OFF)).length).toBe(9);
+    expect((await get('overview', OFF, `/api/share/${TOKEN}`)).current.visitors).toBe(9);
+    expect((await get('overview', { [BOTS_FILTER]: 'hidden' })).current.visitors).toBe(REAL.length); // links from before it was the default
   });
 
   it('leaves out only visits where nothing happened, in every list', async () => {
@@ -76,27 +79,26 @@ describe('real people', () => {
 
   it('keeps all revenue, also from payments not linked to a visit', async () => {
     const { get } = await setup();
-    const [off, on] = [await get('overview'), await get('overview', ON)];
+    const [off, on] = [await get('overview', OFF), await get('overview', ON)];
     expect(on.current).toMatchObject({ revenue: 1500, payments: 2, customers: off.current.customers });
     expect(on.series.reduce((n: number, s: any) => n + s.revenue, 0)).toBe(1500);
     expect((await get('customers', ON)).map((p: any) => p.id).sort()).toEqual(['p1', 'p2']);
     // Cards only ever credit linked payments, with or without the switch.
     const byOs = (rows: any[]) => rows.reduce((n, r) => n + r.revenue, 0);
-    expect(byOs(await get('breakdown?dim=os', ON))).toBe(byOs(await get('breakdown?dim=os')));
+    expect(byOs(await get('breakdown?dim=os', ON))).toBe(byOs(await get('breakdown?dim=os', OFF)));
   });
 
   it('works together with other filters', async () => {
     const { get } = await setup();
-    const direct = (await get('overview', { ...ON, channel: 'Direct' })).current;
+    const direct = (await get('overview', { channel: 'Direct' })).current;
     expect(direct).toMatchObject({ visitors: REAL.length - 1, revenue: 1000 });
-    expect((await get('overview', { ...ON, channel: 'Organic Search' })).current).toMatchObject({ visitors: 1, revenue: 0 });
+    expect((await get('overview', { channel: 'Organic Search' })).current).toMatchObject({ visitors: 1, revenue: 0 });
   });
 
   it('works on shared links and never opens up a private one', async () => {
     const { call, get } = await setup();
     expect((await get('overview', ON, `/api/share/${TOKEN}`)).current.visitors).toBe(REAL.length);
-    const q = `filters=${encodeURIComponent(JSON.stringify(ON))}`;
-    expect((await call(`/api/sites/s1/overview?${q}`)).status).toBe(401);
-    expect((await call(`/api/share/${TOKEN}/visitors?${q}`)).status).toBe(404);
+    expect((await call('/api/sites/s1/overview?filters=broken')).status).toBe(401);
+    expect((await call(`/api/share/${TOKEN}/visitors`)).status).toBe(404);
   });
 });

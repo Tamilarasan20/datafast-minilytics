@@ -65,7 +65,7 @@ app.delete('/api/sites/:id', async (c) => {
   return res;
 });
 
-// The dashboard's numbers, without likely bots when the "Real people" switch is on.
+// The dashboard's numbers, without likely bots unless the "Real people" switch is off.
 const people = withPeople(upstream.fetch);
 for (const base of ['/api/sites/:id', '/api/share/:token']) {
   for (const p of ['overview', 'breakdown', 'customers', 'visitors', 'funnels/:fid/stats']) app.get(`${base}/${p}`, people);

@@ -48,9 +48,9 @@ in Gemini mostly fetch as the regular Googlebot, so Gemini's "AI answers" count 
 
 ## Real people
 
-The **Real people** switch in the dashboard's toolbar leaves out likely bots: visits with one page, 0 seconds, no click or
+The dashboard leaves out likely bots unless the **Real people** switch in its toolbar is turned off: visits with one page, 0 seconds, no click or
 goal, no recording of 3 seconds or more and no payment. It's a guess (someone who leaves within a second looks the same), so
-it's off by default and nothing is deleted. It covers the chart, the cards, goals, funnels, users and journey. "Online", the
+nothing is deleted. It covers the chart, the cards, goals, funnels, users and journey. "Online", the
 live map, the websites page, the stats API and MCP still count everyone. The rule is in `src/worker/fork/people.ts`.
 
 ## Session replay
