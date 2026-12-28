@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { Glyph } from '../components/Glyph';
 import { BackButton } from '../components/BackButton';
 import { Code, CopyButton, CopyField } from '../components/Copy';
 import { navigate } from '../App';
@@ -6,7 +7,6 @@ import { Favicon } from '../components/Icons';
 import { CurrencySelect, TimezoneSelect } from '../components/SiteFields';
 import { BOT_SNIPPET, buildAiPrompt } from '../lib/aiPrompt';
 import { api, type Site } from '../lib/api';
-import { CRAWLER_PREFILTER } from '../../shared/crawlers';
 import { fmtMoney } from '../lib/format';
 import { DatafastImport } from '../components/DatafastImport';
 import { POLAR_API_VERSION } from '../../shared/polar';
@@ -84,6 +84,8 @@ export function Settings({ siteId }: { siteId: string }) {
         stripe_webhook_secret: s.stripe_webhook_secret ?? '',
         polar_webhook_secret: s.polar_webhook_secret ?? '',
         polar_product_ids: s.polar_product_ids ?? '',
+        razorpay_webhook_secret: s.razorpay_webhook_secret ?? '',
+        razorpay_filter_ids: s.razorpay_filter_ids ?? '',
       });
     });
   }, [siteId]);
@@ -95,6 +97,9 @@ export function Settings({ siteId }: { siteId: string }) {
       setSite(s);
       if ('polar_webhook_secret' in patch) {
         setForm((current) => ({ ...current, polar_webhook_secret: s.polar_webhook_secret ?? '' }));
+      }
+      if ('razorpay_webhook_secret' in patch) {
+        setForm((current) => ({ ...current, razorpay_webhook_secret: s.razorpay_webhook_secret ?? '' }));
       }
       setSaved(msg);
       setTimeout(() => setSaved(''), 2000);
@@ -160,65 +165,6 @@ window.minilytics('identify', { email: user.email, name: user.name });`}</Code>
 
       <Revenue site={site} origin={origin} form={form} set={set} save={save} onKeyRotated={(api_key) => setSite({ ...site, api_key })} />
 
-      <Section
-        title="AI crawlers"
-        desc="See which AI assistants, search crawlers and training bots read your pages. Crawlers don't run JavaScript, so your server reports them with this site's API key."
-      >
-        <p className="mb-2 text-sm text-stone-600">
-          Vercel (any framework): add <code>middleware.ts</code> at the project root, run <code>npm i @vercel/functions</code>, and set{' '}
-          <code>MINILYTICS_API_KEY</code> in the project's environment variables.
-        </p>
-        <Code>{`import { next, waitUntil } from '@vercel/functions';
-
-// Likely crawlers only; Minilytics ignores user agents it doesn't know.
-const CRAWLER = ${CRAWLER_PREFILTER.toString()};
-
-export default function middleware(request: Request) {
-  const ua = request.headers.get('user-agent') ?? '';
-  const key = process.env.MINILYTICS_API_KEY;
-  if (key && CRAWLER.test(ua)) {
-    const url = new URL(request.url);
-    waitUntil(
-      fetch('${origin}/api/v1/crawlers', {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ua, path: url.pathname + url.search }),
-      }).catch(() => {}),
-    );
-  }
-  return next();
-}
-
-export const config = {
-  // Pages plus robots.txt / sitemap.xml / llms.txt; skip scripts, styles, images and fonts.
-  matcher: ['/((?!assets/|.*\\\\.(?:js|css|map|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|mp4|webm)$).*)'],
-};`}</Code>
-        <p className="mb-2 mt-4 text-sm text-stone-600">Any other server:</p>
-        <Code>{`curl -X POST ${origin}/api/v1/crawlers \\
-  -H "Authorization: Bearer ${site.api_key}" \\
-  -H "Content-Type: application/json" \\
-  -d '{"ua":"<User-Agent header>","path":"/pricing?via=app"}'`}</Code>
-      </Section>
-
-      <Section
-        title="AI assistants (MCP)"
-        desc="Ask Claude, Cursor or any MCP client about this site's traffic, revenue, funnels and AI crawlers. Read-only; it uses this site's API key."
-      >
-        <p className="mb-2 text-sm text-stone-600">Claude Code:</p>
-        <Code>{`claude mcp add --transport http minilytics ${origin}/api/mcp --header "Authorization: Bearer ${site.api_key}"`}</Code>
-        <p className="mb-2 mt-4 text-sm text-stone-600">
-          Claude (claude.ai or desktop) → Settings → Connectors → <b>Add custom connector</b>, with this URL. It contains the key, so treat it
-          like a password:
-        </p>
-        <Code>{`${origin}/api/mcp/${site.api_key}`}</Code>
-        <p className="mb-2 mt-4 text-sm text-stone-600">Cursor and other clients (mcp.json):</p>
-        <Code>{JSON.stringify({ mcpServers: { minilytics: { url: `${origin}/api/mcp`, headers: { Authorization: `Bearer ${site.api_key}` } } } }, null, 2)}</Code>
-        <p className="mt-3 text-sm text-stone-500">
-          Tools: site details, overview, breakdown by any dimension, realtime, customers and attribution, funnels, AI crawlers. Rotating the
-          API key disconnects every assistant using it.
-        </p>
-      </Section>
-
       <Section title="Bot analytics" desc="Report crawler requests from your website’s backend. Browser tracking alone cannot observe most crawlers.">
         <p className="mb-2 text-sm text-stone-500">
           1. Add this site API key to your server’s environment as <code>MINILYTICS_API_KEY</code>. Keep it on the server, never in browser code.
@@ -243,7 +189,7 @@ export const config = {
       </Section>
 
       <Section title="General">
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <label className="label">Name</label>
             <input className="input" value={form.name ?? ''} onChange={(e) => set({ name: e.target.value })} />
@@ -272,9 +218,11 @@ export const config = {
         </div>
       )}
 
+      <ShareSection site={site} origin={origin} onChange={(share_token) => setSite({ ...site, share_token })} onError={setError} />
+
       <Section title="Danger zone">
         <button
-          className="btn border-red-200 text-red-600 dark:border-red-900 dark:text-red-400"
+          className="btn border-red-200 text-red-600"
           onClick={async () => {
             if (prompt(`Type ${site.domain} to delete this site and all of its data`) !== site.domain) return;
             await api(`/api/sites/${siteId}`, { method: 'DELETE' });
@@ -288,7 +236,56 @@ export const config = {
   );
 }
 
-type Provider = 'dodo' | 'stripe' | 'polar' | 'api';
+/** Public read-only dashboard: a switch, and the link to copy once it's on. */
+function ShareSection({ site, origin, onChange, onError }: { site: Site; origin: string; onChange: (token: string | null) => void; onError: (msg: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  const on = !!site.share_token;
+  const url = `${origin}/share/${site.share_token}`;
+  async function toggle() {
+    if (on && !confirm('Turn off the public link? Anyone who has it loses access, and turning it back on makes a new link.')) return;
+    setBusy(true);
+    onError('');
+    try {
+      const r = await api<{ share_token: string | null }>(`/api/sites/${site.id}/share`, { method: 'POST', json: { enabled: !on } });
+      onChange(r.share_token);
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Section
+      title="Public dashboard"
+      desc="Share a read-only view of this site's analytics. Visitors' names, emails and profiles are never shown."
+    >
+      <label className="flex cursor-pointer items-center justify-between gap-4">
+        <span className="text-sm font-medium">{on ? 'Anyone with the link can view' : 'Only you can view'}</span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={on}
+          aria-label="Share the dashboard publicly"
+          disabled={busy}
+          onClick={toggle}
+          className={`relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-50 ${on ? 'bg-emerald-500' : 'bg-stone-300'}`}
+        >
+          <span className={`absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${on ? 'translate-x-5' : ''}`} />
+        </button>
+      </label>
+      {on && (
+        <div className="mt-4 space-y-2">
+          <CopyField value={url} />
+          <a className="inline-block text-sm font-medium text-stone-500 hover:text-ink" href={url} target="_blank" rel="noopener">
+            Open the public page →
+          </a>
+        </div>
+      )}
+    </Section>
+  );
+}
+
+type Provider = 'dodo' | 'stripe' | 'polar' | 'razorpay' | 'api';
 
 interface RevenueProps {
   site: Site;
@@ -305,17 +302,19 @@ function Revenue(props: RevenueProps) {
   const [provider, setProvider] = useState<Provider>(() => {
     if (site.dodo_webhook_secret) return 'dodo';
     if (site.stripe_webhook_secret) return 'stripe';
-    return site.polar_webhook_secret ? 'polar' : 'dodo';
+    if (site.polar_webhook_secret) return 'polar';
+    return site.razorpay_webhook_secret ? 'razorpay' : 'dodo';
   });
   const tabs: { id: Provider; label: string; icon: ReactNode; connected?: boolean }[] = [
     { id: 'dodo', label: 'Dodo Payments', icon: <Favicon domain="dodopayments.com" size={18} />, connected: !!site.dodo_webhook_secret },
     { id: 'stripe', label: 'Stripe', icon: <Favicon domain="stripe.com" size={18} />, connected: !!site.stripe_webhook_secret },
     { id: 'polar', label: 'Polar', icon: <Favicon domain="polar.sh" size={18} />, connected: !!site.polar_webhook_secret },
+    { id: 'razorpay', label: 'Razorpay', icon: <Favicon domain="razorpay.com" size={18} />, connected: !!site.razorpay_webhook_secret },
     { id: 'api', label: 'Other / API', icon: <span className="font-mono text-xs text-stone-500">{'{ }'}</span> },
   ];
   return (
     <Section title="3. Connect payments" desc="Each payment is linked to the visitor who paid and the source that brought them.">
-      <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-3">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -333,6 +332,7 @@ function Revenue(props: RevenueProps) {
       {provider === 'dodo' && <DodoSetup {...props} />}
       {provider === 'stripe' && <StripeSetup {...props} />}
       {provider === 'polar' && <PolarSetup key={site.id} {...props} />}
+      {provider === 'razorpay' && <RazorpaySetup {...props} />}
       {provider === 'api' && <ApiSetup {...props} />}
     </Section>
   );
@@ -580,6 +580,61 @@ await polar.checkouts.create({
   );
 }
 
+function RazorpaySetup({ site, origin, form, set, save }: RevenueProps) {
+  return (
+    <>
+      <Steps>
+        <Step
+          n={1}
+          title={
+            <>
+              In Razorpay → <b>Account &amp; Settings → Webhooks</b>, add this URL, type a secret, and select{' '}
+              <code>payment.captured</code>, <code>order.paid</code>, <code>payment_link.paid</code>,{' '}
+              <code>subscription.charged</code> and <code>refund.processed</code>:
+            </>
+          }
+        >
+          <CopyField value={`${origin}/api/webhooks/razorpay/${site.id}`} />
+        </Step>
+        <Step n={2} title="Connect this site to Razorpay.">
+          <label className="block text-sm font-medium" htmlFor="razorpay-filter">Payment link or plan IDs (optional)</label>
+          <p className="text-stone-500">
+            If this Razorpay account sells for several sites, list the payment links (<code>plink_…</code>) and subscription plans
+            (<code>plan_…</code>) that belong to {site.name}, or add <code>ml_site_id</code> to the notes below. Blank accepts all payments.
+          </p>
+          <input id="razorpay-filter" className="input font-mono" placeholder="plink_abc123, plan_def456" value={form.razorpay_filter_ids ?? ''}
+            onChange={(e) => set({ razorpay_filter_ids: e.target.value })} />
+          <p className="mt-3 text-sm font-medium">Webhook secret (the one you typed in Razorpay)</p>
+          <SecretField
+            value={form.razorpay_webhook_secret ?? ''}
+            configured={!!site.razorpay_webhook_secret}
+            onChange={(v) => set({ razorpay_webhook_secret: v })}
+            onSave={() => save({ razorpay_webhook_secret: form.razorpay_webhook_secret ?? '', razorpay_filter_ids: form.razorpay_filter_ids ?? '' }, 'Razorpay settings saved')}
+          />
+        </Step>
+        <Step n={3} title="Pass the visitor as notes on the order, payment link or subscription:">
+          <Code label="checkout.ts">{`const jar = await cookies(); // next/headers
+const notes = {
+  ml_visitor_id: jar.get('ml_vid')?.value ?? '',
+  ml_session_id: jar.get('ml_sid')?.value ?? '',
+  ml_site_id: '${site.id}', // only needed if one Razorpay account sells for several sites
+};
+
+await razorpay.orders.create({ amount: 49900, currency: 'INR', notes });
+// Payment links: razorpay.paymentLink.create({ ..., notes,
+//   callback_url: 'https://${site.domain}/thanks', callback_method: 'get' })`}</Code>
+          <p className="text-stone-500">
+            Razorpay Checkout in the browser? Put the same keys in its <code>notes</code> option. Payment links with a{' '}
+            <code>callback_url</code> on this site are also matched on the return page (Razorpay adds{' '}
+            <code>?razorpay_payment_id=</code>).
+          </p>
+        </Step>
+      </Steps>
+      <ProviderFooter anchor="razorpay" note="Payments in another currency are converted to this site's currency. No notes? Payments are still matched by return page, email or timing." />
+    </>
+  );
+}
+
 function ApiSetup({ site, origin, onKeyRotated }: RevenueProps) {
   return (
     <>
@@ -625,15 +680,15 @@ function AiSetup({ site, origin }: { site: Site; origin: string }) {
   const [open, setOpen] = useState(false);
   const prompt = buildAiPrompt(site, origin);
   return (
-    <section className="card border-violet-200 bg-gradient-to-br from-violet-50 to-surface p-6">
+    <section className="card bg-gradient-to-br from-zinc-50 to-surface p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">✨ Set up with AI</h2>
+          <h2 className="flex items-center gap-2 text-lg font-semibold"><Glyph name="sparkles" size={18} className="text-zinc-500" /> Set up with AI</h2>
           <p className="mt-1 text-sm text-stone-600">Paste into Claude Code or Cursor in your project. It does steps 1–3 and bot analytics for you.</p>
         </div>
         <CopyButton text={prompt} label="Copy AI prompt" className="btn-dark shrink-0" />
       </div>
-      <button className="mt-3 text-sm font-medium text-violet-700 hover:underline dark:text-violet-300" onClick={() => setOpen((o) => !o)}>
+      <button className="mt-3 text-sm font-medium text-zinc-500 underline-offset-2 transition-colors hover:text-zinc-900 hover:underline" onClick={() => setOpen((o) => !o)}>
         {open ? 'Hide prompt' : 'Preview prompt'}
       </button>
       {open && <pre className="code mt-3 max-h-96 whitespace-pre-wrap">{prompt}</pre>}
@@ -666,7 +721,7 @@ function LinkBuilder({ domain }: { domain: string }) {
   } catch {}
   return (
     <Section title="Link builder" desc="Tag the link in each post to see which one brought visitors and revenue (Referrer → Campaign)." docs="tracking-a-specific-tweet--article">
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="sm:col-span-3">
           <label className="label">Page</label>
           <input className="input" value={url} onChange={(e) => setUrl(e.target.value)} />

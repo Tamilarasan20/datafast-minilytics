@@ -1,6 +1,6 @@
 import { BackButton } from '../components/BackButton';
 import { Logo } from '../components/Logo';
-import { usePlan } from './Landing';
+import { usePlan } from '../lib/plan';
 
 // Plain-language starting points. Review them (or have a lawyer do it) before you rely on them.
 const UPDATED = 'October 2026';
@@ -23,7 +23,7 @@ export function Legal({ page }: { page: 'terms' | 'privacy' | 'refund' }) {
           <Logo />
         </a>
       </div>
-      <article className="card mt-8 space-y-4 p-8 text-[15px] leading-relaxed text-stone-700 [&_h1]:text-2xl [&_h1]:font-semibold [&_h1]:text-ink [&_h2]:pt-2 [&_h2]:font-semibold [&_h2]:text-ink">
+      <article className="card mt-8 space-y-4 p-8 text-[0.9375rem] leading-relaxed text-stone-700 [&_h1]:text-2xl [&_h1]:font-semibold [&_h1]:text-ink [&_h2]:pt-2 [&_h2]:font-semibold [&_h2]:text-ink">
         {page === 'terms' && (
           <>
             <h1>Terms of Service</h1>

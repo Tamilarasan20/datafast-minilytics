@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { Site } from '../src/worker/env';
-import { handleRpc } from '../src/worker/mcp-key';
+import type { Site } from '../../src/worker/env';
+import { handleRpc } from '../../src/worker/fork/mcp-key';
 
 const site: Site = {
   id: 's1',

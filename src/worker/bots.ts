@@ -11,23 +11,33 @@ export const MAX_BODY = 256 * 1024;
 /** User-agent claims only; this does not verify crawler ownership.
  * OpenAI: https://developers.openai.com/api/docs/bots
  * Anthropic: https://privacy.claude.com/en/articles/8896518
+ * Meta: https://developers.facebook.com/docs/sharing/webmasters/web-crawlers
  */
 export function classifyBot(ua: string): { bot: string; category: string } | null {
   const rules: [RegExp, string, string][] = [
     [/ChatGPT-User/i, 'ChatGPT-User', 'AI assistant'],
     [/Claude-User/i, 'Claude-User', 'AI assistant'],
     [/Perplexity-User/i, 'Perplexity-User', 'AI assistant'],
+    [/Meta-ExternalFetcher/i, 'Meta-ExternalFetcher', 'AI assistant'],
+    [/MistralAI-User/i, 'MistralAI-User', 'AI assistant'],
+    [/DuckAssistBot/i, 'DuckAssistBot', 'AI assistant'],
     [/GPTBot/i, 'GPTBot', 'AI training'],
     [/ClaudeBot/i, 'ClaudeBot', 'AI training'],
     [/Bytespider/i, 'Bytespider', 'AI training'],
+    [/Meta-ExternalAgent/i, 'Meta-ExternalAgent', 'AI training'],
+    [/FacebookBot/i, 'FacebookBot', 'AI training'],
+    [/CCBot/i, 'CCBot', 'AI training'],
     [/OAI-SearchBot/i, 'OAI-SearchBot', 'AI search'],
     [/Claude-SearchBot/i, 'Claude-SearchBot', 'AI search'],
     [/PerplexityBot/i, 'PerplexityBot', 'AI search'],
+    [/Amazonbot/i, 'Amazonbot', 'AI search'],
     [/Googlebot/i, 'Googlebot', 'Search engine'],
     [/bingbot/i, 'Bingbot', 'Search engine'],
     [/DuckDuckBot/i, 'DuckDuckBot', 'Search engine'],
     [/Baiduspider/i, 'Baiduspider', 'Search engine'],
     [/YandexBot/i, 'YandexBot', 'Search engine'],
+    [/Applebot/i, 'Applebot', 'Search engine'],
+    [/PetalBot/i, 'PetalBot', 'Search engine'],
     [/facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|TelegramBot|WhatsApp/i, 'Link preview', 'Preview'],
     [/AhrefsBot|SemrushBot|MJ12bot|DotBot/i, 'SEO crawler', 'SEO'],
   ];
@@ -166,19 +176,44 @@ export async function botStats(c: Context<AppEnv>) {
   }
   const offset = tzOffset(site.timezone, range.to);
   const bucket = bucketSql('slot', range.granularity, offset);
-  const [total, bots, pages, recent, traffic, pageBots, pageTraffic] = await c.env.DB.batch([
-    c.env.DB.prepare(`SELECT COALESCE(SUM(requests), 0) AS requests, COUNT(DISTINCT bot) AS bots FROM bot_hits WHERE ${where}`).bind(...params),
-    c.env.DB.prepare(`SELECT bot, category, SUM(requests) AS requests FROM bot_hits WHERE ${where} GROUP BY bot, category ORDER BY requests DESC, bot LIMIT 100`).bind(...params),
-    c.env.DB.prepare(`SELECT path, SUM(requests) AS requests FROM bot_hits WHERE ${where} GROUP BY path ORDER BY requests DESC, path LIMIT 100`).bind(...params),
-    c.env.DB.prepare(`SELECT MAX(last_seen) AS ts, bot, category, hostname, path, SUM(requests) AS requests FROM bot_hits WHERE ${where}
-      GROUP BY bot, category, hostname, path ORDER BY ts DESC LIMIT 30`).bind(...params),
+  // D1 bills every row a query reads, so the range is scanned three times instead of once per section. Lists are cut
+  // to size in SQL, not here: sending every row to the Worker would run out of CPU time (10 ms on the free plan).
+  const [lists, traffic] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `WITH g AS MATERIALIZED (SELECT hostname, path, bot, category, SUM(requests) AS requests, MAX(last_seen) AS ts FROM bot_hits WHERE ${where}
+         GROUP BY hostname, path, bot, category)
+       SELECT * FROM (SELECT 'pages' AS list, NULL AS hostname, path, NULL AS bot, NULL AS category, SUM(requests) AS requests, NULL AS ts FROM g
+         GROUP BY path ORDER BY requests DESC, path LIMIT 100)
+       UNION ALL SELECT * FROM (SELECT 'recent', hostname, path, bot, category, requests, ts FROM g ORDER BY ts DESC LIMIT 30)
+       UNION ALL SELECT * FROM (SELECT 'pageBots', hostname, path, bot, category, requests, NULL FROM g
+         ORDER BY requests DESC, path, bot, hostname LIMIT 1000)`,
+    ).bind(...params),
     c.env.DB.prepare(`SELECT ${bucket} AS bucket, bot, category, SUM(requests) AS requests FROM bot_hits WHERE ${where} GROUP BY bucket, bot, category ORDER BY bucket`).bind(...params),
-    c.env.DB.prepare(`SELECT hostname, path, bot, category, SUM(requests) AS requests FROM bot_hits WHERE ${where} GROUP BY hostname, path, bot, category ORDER BY requests DESC LIMIT 1000`).bind(...params),
-    c.env.DB.prepare(`SELECT ${bucket} AS bucket, path, SUM(requests) AS requests FROM bot_hits WHERE ${where}
-      AND path IN (SELECT path FROM bot_hits WHERE ${where} GROUP BY path ORDER BY SUM(requests) DESC, path LIMIT 100)
-      GROUP BY bucket, path ORDER BY bucket`).bind(...params, ...params),
   ]);
-  const labels = bucketLabels(range, offset);
-  return c.json({ range, labels, pageTraffic: pageTraffic.results, traffic: traffic.results, pageBots: pageBots.results,
-    total: total.results[0], bots: bots.results, pages: pages.results, recent: recent.results });
+  const rows = lists.results as ListRow[];
+  const pages = rows.filter(r => r.list === 'pages').map(({ path, requests }) => ({ path, requests }));
+  const recent = rows.filter(r => r.list === 'recent').map(({ list, ...r }) => r);
+  const pageBots = rows.filter(r => r.list === 'pageBots').map(({ list, ts, ...r }) => r);
+  const pageTraffic = pages.length
+    ? (await c.env.DB.prepare(
+        `SELECT ${bucket} AS bucket, path, SUM(requests) AS requests FROM bot_hits WHERE ${where}
+         AND path IN (SELECT value FROM json_each(?)) GROUP BY bucket, path ORDER BY bucket`,
+      ).bind(...params, JSON.stringify(pages.map(p => p.path))).all()).results
+    : [];
+  // Totals per bot are the traffic rows added up. There are only a few dozen bot labels (classifyBot).
+  const bots = new Map<string, { bot: string; category: string; requests: number }>();
+  for (const r of traffic.results as { bot: string; category: string; requests: number }[]) {
+    const k = `${r.bot}\n${r.category}`;
+    const cur = bots.get(k);
+    if (cur) cur.requests += r.requests;
+    else bots.set(k, { bot: r.bot, category: r.category, requests: r.requests });
+  }
+  const byBot = [...bots.values()].sort((a, b) => b.requests - a.requests || (a.bot < b.bot ? -1 : 1));
+  return c.json({
+    range, labels: bucketLabels(range, offset), pageTraffic, traffic: traffic.results, pageBots,
+    total: { requests: byBot.reduce((n, r) => n + r.requests, 0), bots: new Set(byBot.map(r => r.bot)).size },
+    bots: byBot, pages, recent,
+  });
 }
+
+type ListRow = { list: 'pages' | 'recent' | 'pageBots'; hostname: string | null; path: string; bot: string | null; category: string | null; requests: number; ts: number | null };

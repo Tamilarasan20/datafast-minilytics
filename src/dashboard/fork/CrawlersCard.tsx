@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { navigate } from '../App';
-import { qs, type CrawlerCategory, type CrawlerStats } from '../lib/api';
+import { qs } from '../lib/api';
+import type { CrawlerCategory, CrawlerStats } from './types';
 import { useDash } from '../lib/context';
 import { bucketLabel, fmtNumber } from '../lib/format';
 import { useApi } from '../lib/useApi';
-import { Favicon } from './Icons';
+import { Favicon } from '../components/Icons';
 
 const svg = (d: ReactNode) => (
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">

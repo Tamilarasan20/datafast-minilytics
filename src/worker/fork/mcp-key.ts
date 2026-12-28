@@ -1,10 +1,11 @@
 import type { Context } from 'hono';
-import { CRAWLER_CATEGORIES } from '../shared/crawlers';
+import { CRAWLER_CATEGORIES } from '../../shared/fork/crawlers';
 import { crawlerStats, parseCrawlerQuery } from './crawlers';
-import type { AppEnv, Site } from './env';
-import { PERIODS } from './lib/time';
-import { currencyDecimals } from './payments';
-import { BREAKDOWN_DIMENSIONS, breakdown, ctxFor, customers, funnel, overview, realtime, type FunnelStep } from './stats';
+import type { AppEnv, Site } from '../env';
+import { PERIODS } from '../lib/time';
+import { currencyDecimals } from '../payments';
+import { BREAKDOWN_DIMENSIONS } from './dimensions';
+import { breakdown, ctxFor, customers, funnel, overview, realtime, type FunnelStep } from '../stats';
 
 /**
  * Read-only MCP server (Streamable HTTP, stateless, JSON responses) so AI assistants can query a site's analytics.

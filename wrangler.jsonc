@@ -14,8 +14,7 @@
     {
       "binding": "DB",
       "database_name": "minilytics",
-      // Replace with the id printed by `npx wrangler d1 create minilytics`.
-      "database_id": "7ffd71a6-efba-4b08-a222-dbf4172c7d94",
+      "database_id": "0e5ff7e4-49c9-4e81-9b33-3efc0fac6a7f",
       "migrations_dir": "migrations"
     }
   ]

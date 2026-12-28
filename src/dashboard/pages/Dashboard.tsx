@@ -1,21 +1,25 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BotAnalytics } from '../components/BotAnalytics';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DashboardSkeleton } from '../components/Skeleton';
+import { Glyph } from '../components/Glyph';
 import { navigate } from '../App';
-import { CrawlersCard } from '../components/CrawlersCard';
 import { GoalsPanel } from '../components/GoalsPanel';
 import { OverviewCard } from '../components/OverviewCard';
 import { Panel, renderLabel } from '../components/Panel';
 import { Toolbar } from '../components/Toolbar';
 import { VisitorModal } from '../components/VisitorModal';
-import { qs, type Overview, type Site } from '../lib/api';
+import { WhenNear } from '../components/WhenNear';
+import type { Overview, Site } from '../lib/api';
 import { DashContext, type Dash } from '../lib/context';
 import { fmtMoney } from '../lib/format';
+import { lazyPart } from '../lib/lazyPart';
+import { COMPARE_PREF, overviewUrl, PANELS } from '../lib/panels';
 import { usePref } from '../lib/prefs';
 import { useApi } from '../lib/useApi';
 import { useQueryState } from '../lib/useQueryState';
 
 // The globe pulls in a map library, so it's only downloaded when opened.
-const LiveView = lazy(() => import('../components/LiveView'));
+const LiveView = lazyPart(() => import('../components/LiveView').then((m) => m.default));
+const BotAnalytics = lazyPart(() => import('../components/BotAnalytics').then((m) => m.BotAnalytics));
 
 const FILTER_LABELS: Record<string, { label: string; dim: string }> = {
   channel: { label: 'Channel', dim: 'channel' },
@@ -38,7 +42,46 @@ const FILTER_LABELS: Record<string, { label: string; dim: string }> = {
 };
 
 export function Dashboard({ siteId }: { siteId: string }) {
-  const [q, update] = useQueryState(siteId);
+  const { data: sites, loading } = useApi<Site[]>('/api/sites');
+  const site = sites?.find((s) => s.id === siteId);
+  // A site added elsewhere isn't in the remembered list yet: wait for the fresh one before saying it doesn't exist.
+  if (!sites || (!site && loading)) return <DashboardSkeleton />;
+  if (!site) {
+    return (
+      <div className="p-10 text-center">
+        Site not found.{' '}
+        <button className="underline" onClick={() => navigate('/')}>
+          Back to websites
+        </button>
+      </div>
+    );
+  }
+  return <DashboardView key={site.id} site={site} sites={sites!} base={`/api/sites/${site.id}`} />;
+}
+
+/** The public, read-only dashboard behind a shared link (/share/<token>). No sign-in. */
+export function SharedDashboard({ token }: { token: string }) {
+  const base = `/api/share/${token}`;
+  const { data, error } = useApi<Pick<Site, 'id' | 'name' | 'domain' | 'timezone' | 'currency' | 'created_at'>>(`${base}/site`);
+  const site = useMemo<Site | null>(() => (data ? { ...data, api_key: '', dodo_webhook_secret: null } : null), [data]);
+  useEffect(() => {
+    if (data) document.title = `${data.name} analytics | Minilytics`;
+  }, [data]);
+  if (error) {
+    return (
+      <div className="mx-auto max-w-md px-4 py-24 text-center">
+        <h1 className="text-2xl font-semibold tracking-tight">This dashboard isn't shared</h1>
+        <p className="mt-3 text-stone-600">The link is wrong, or its owner turned sharing off.</p>
+      </div>
+    );
+  }
+  if (!site) return <DashboardSkeleton />;
+  return <DashboardView site={site} base={base} shared />;
+}
+
+function DashboardView({ site, sites, base, shared = false }: { site: Site; sites?: Site[]; base: string; shared?: boolean }) {
+  const siteId = site.id;
+  const [q, update] = useQueryState(shared ? `share_${siteId}` : siteId);
   const [reloadKey, setReloadKey] = useState(0);
   const [visitor, setVisitor] = useState<string | null>(null);
   const [live, setLive] = useState(() => new URLSearchParams(window.location.search).get('live') === '1');
@@ -55,9 +98,6 @@ export function Dashboard({ siteId }: { siteId: string }) {
     window.addEventListener('keydown', on);
     return () => window.removeEventListener('keydown', on);
   }, []);
-  const { data: sites } = useApi<Site[]>('/api/sites');
-  const site = sites?.find((s) => s.id === siteId);
-  const hasSite = !!site;
   useEffect(() => {
     const el = sentinel.current;
     if (!el) return;
@@ -71,14 +111,11 @@ export function Dashboard({ siteId }: { siteId: string }) {
       io.disconnect();
       root.style.overflowAnchor = '';
     };
-  }, [hasSite]);
+  }, []);
   // The previous-period line costs an extra query, so it's only asked for while it's shown.
-  const [compare, setCompare] = usePref('ml_chart_compare', false);
+  const [compare, setCompare] = usePref(COMPARE_PREF, false);
   const [chartKey, setChartKey] = useState(0);
-  const { data: overview, loading } = useApi<Overview>(
-    site ? `/api/sites/${siteId}/overview?${qs(q, compare ? { compare: 1 } : {})}` : null,
-    reloadKey + chartKey,
-  );
+  const { data: overview, loading, stale } = useApi<Overview>(overviewUrl(base, q, compare), reloadKey + chartKey);
 
   const addFilter = useCallback((key: string, value: string) => update({ filters: { ...q.filters, [key]: value } }), [q.filters, update]);
   const removeFilter = (key: string) => {
@@ -86,31 +123,28 @@ export function Dashboard({ siteId }: { siteId: string }) {
     update({ filters: rest });
   };
 
-  const dash: Dash | null = useMemo(() => {
-    if (!site) return null;
+  // A public link never opens visitor profiles: they're personal data.
+  const openVisitor = useCallback(
+    (id: string) => {
+      if (!shared) setVisitor(id);
+    },
+    [shared],
+  );
+
+  const dash: Dash = useMemo(() => {
     const decimals = overview?.decimals ?? 2;
     return {
       site,
+      base,
+      shared,
       q,
       reloadKey,
       decimals,
       money: (minor, compact) => fmtMoney(minor, site.currency, decimals, compact),
       addFilter,
-      openVisitor: setVisitor,
+      openVisitor,
     };
-  }, [site, q, reloadKey, overview?.decimals, addFilter]);
-
-  if (sites && !site) {
-    return (
-      <div className="p-10 text-center">
-        Site not found.{' '}
-        <button className="underline" onClick={() => navigate('/')}>
-          Back to websites
-        </button>
-      </div>
-    );
-  }
-  if (!dash || !site) return null;
+  }, [site, base, shared, q, reloadKey, overview?.decimals, addFilter, openVisitor]);
 
   return (
     <DashContext.Provider value={dash}>
@@ -124,7 +158,7 @@ export function Dashboard({ siteId }: { siteId: string }) {
           <Toolbar
             compact={stuck}
             site={site}
-            sites={sites!}
+            sites={sites}
             q={q}
             update={update}
             overview={overview}
@@ -139,8 +173,8 @@ export function Dashboard({ siteId }: { siteId: string }) {
                 <span key={k} className="flex items-center gap-2 rounded-xl border border-stone-200 bg-surface py-1 pl-3 pr-1 text-sm shadow-card">
                   <span className="text-stone-500">{FILTER_LABELS[k]?.label ?? k} is</span>
                   <span className="flex items-center gap-1.5 font-medium">{renderLabel(FILTER_LABELS[k]?.dim ?? k, { label: v || null })}</span>
-                  <button className="rounded-lg px-1.5 text-stone-400 hover:bg-stone-100 hover:text-ink" onClick={() => removeFilter(k)} aria-label="Remove filter">
-                    ✕
+                  <button className="flex h-6 w-6 items-center justify-center rounded-lg text-stone-400 transition-colors hover:bg-stone-100 hover:text-ink" onClick={() => removeFilter(k)} aria-label="Remove filter">
+                    <Glyph name="x" size={14} />
                   </button>
                 </span>
               ))}
@@ -151,9 +185,10 @@ export function Dashboard({ siteId }: { siteId: string }) {
           )}
         </div>
 
-        <div className="mt-5">
+        <div className="mt-6">
           <OverviewCard
             data={overview}
+            stale={stale}
             onLive={() => setLive(true)}
             compare={compare}
             setCompare={setCompare}
@@ -161,53 +196,34 @@ export function Dashboard({ siteId }: { siteId: string }) {
           />
         </div>
 
-        <div className="mt-5 grid gap-5 lg:grid-cols-2">
-          <Panel
-            tabs={[
-              { label: 'Channel', dim: 'channel', filter: 'channel' },
-              { label: 'Referrer', dim: 'source', filter: 'source' },
-              { label: 'Campaign', dim: 'campaign', filter: 'utm_campaign' },
-              { label: 'Keyword', dim: 'keyword', filter: 'utm_term' },
-            ]}
-          />
-          <Panel
-            tabs={[
-              { label: 'Country', dim: 'country', filter: 'country' },
-              { label: 'Region', dim: 'region', filter: 'region' },
-              { label: 'City', dim: 'city', filter: 'city' },
-            ]}
-          />
-          <Panel
-            tabs={[
-              { label: 'Page', dim: 'page', filter: 'page' },
-              { label: 'Entry page', dim: 'entry_page', filter: 'entry_page' },
-              { label: 'Exit link', dim: 'exit_link' },
-              { label: 'Hostname', dim: 'hostname', filter: 'hostname' },
-            ]}
-          />
-          <Panel
-            tabs={[
-              { label: 'Browser', dim: 'browser', filter: 'browser' },
-              { label: 'OS', dim: 'os', filter: 'os' },
-              { label: 'Device', dim: 'device', filter: 'device' },
-            ]}
-          />
+        <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
+          {PANELS.map((tabs) => (
+            <Panel key={tabs[0].dim} tabs={tabs} />
+          ))}
         </div>
 
-        <div className="mt-5">
+        <div className="mt-6">
           <GoalsPanel totalVisitors={overview?.current.visitors ?? 0} />
         </div>
 
-        <BotAnalytics key={site.id} />
-        <div className="mt-5">
-          <CrawlersCard />
-        </div>
+        {/* At the bottom of the page and heavy to read, so it's only asked for once someone scrolls near it. */}
+        <WhenNear className="min-h-[5.5rem]">
+          <Suspense fallback={<div className="min-h-[5.5rem]" />}>
+            <BotAnalytics key={site.id} />
+          </Suspense>
+        </WhenNear>
 
         <p className="mt-8 text-center text-xs text-stone-400">
           Times in {site.timezone} · Revenue in {site.currency} ·{' '}
-          <button className="underline-offset-2 hover:underline" onClick={() => navigate(`/site/${site.id}/settings`)}>
-            Settings & install
-          </button>
+          {shared ? (
+            <a className="underline-offset-2 hover:underline" href="https://minilytics.app" target="_blank" rel="noopener">
+              Powered by Minilytics
+            </a>
+          ) : (
+            <button className="underline-offset-2 hover:underline" onClick={() => navigate(`/site/${site.id}/settings`)}>
+              Settings & install
+            </button>
+          )}
         </p>
       </div>
       {live && (
@@ -215,7 +231,7 @@ export function Dashboard({ siteId }: { siteId: string }) {
           <LiveView onClose={() => setLive(false)} />
         </Suspense>
       )}
-      <VisitorModal key={visitor ?? 'none'} visitorId={visitor} onClose={() => setVisitor(null)} />
+      {!shared && <VisitorModal key={visitor ?? 'none'} visitorId={visitor} onClose={() => setVisitor(null)} />}
     </DashContext.Provider>
   );
 }

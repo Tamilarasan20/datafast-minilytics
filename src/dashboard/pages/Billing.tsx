@@ -3,7 +3,7 @@ import { BackButton } from '../components/BackButton';
 import { navigate, useMe } from '../App';
 import { Logo } from '../components/Logo';
 import { api } from '../lib/api';
-import { priceLabel, usePlan } from './Landing';
+import { priceLabel, usePlan } from '../lib/plan';
 
 /** Cheaper way in for people who want to try it first. Lifetime stays the highlighted choice. */
 function MonthlyOption({ price, lifetime }: { price: string; lifetime: string }) {
@@ -141,7 +141,7 @@ export function Billing() {
             )}
             <div className="mt-6 text-sm font-medium uppercase tracking-wider text-revenue">
               {plan?.interval === 'lifetime' ? 'Lifetime deal' : 'Founding member'}
-              {plan?.monthly && <span className="ml-2 rounded-full bg-revenue px-2 py-0.5 text-[11px] text-white">Best value</span>}
+              {plan?.monthly && <span className="ml-2 rounded-full bg-revenue px-2 py-0.5 text-[0.6875rem] text-white">Best value</span>}
             </div>
             <div className="mt-1 flex items-baseline gap-1">
               <span className="text-4xl font-semibold">{plan?.price ?? ''}</span>

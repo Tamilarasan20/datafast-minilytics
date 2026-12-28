@@ -1,6 +1,7 @@
 import type { Context } from 'hono';
 import type { AppEnv, Site } from './env';
 import { bucketLabels, bucketSql, resolveRange, tzOffset, type Range } from './lib/time';
+import { convertForeignPayments } from './fx';
 import { currencyDecimals } from './payments';
 
 /** Filters that live on the session row (clicking a row in the dashboard adds one of these). */
@@ -67,7 +68,7 @@ function filterSql(f: Filters): { sql: string; params: unknown[] } {
 
 const hasFilters = (f: Filters) => Object.keys(f).length > 0;
 
-export interface Ctx {
+interface Ctx {
   db: D1Database;
   site: Site;
   range: Range;
@@ -268,6 +269,17 @@ export async function overview(ctx: Ctx, opts: { compare?: boolean } = {}) {
   };
 }
 
+/**
+ * The overview for a dashboard request, with payments still in another currency converted first (recorded before
+ * conversion existed, or while exchange rates were unreachable). There are almost never any, so the check runs
+ * alongside the overview rather than ahead of it, and the overview is read again only when something changed.
+ */
+export async function convertedOverview(c: Context<AppEnv>) {
+  const read = () => overview(makeCtx(c), { compare: c.req.query('compare') === '1' });
+  const [converted, first] = await Promise.all([convertForeignPayments(c.env.DB, c.get('site')).catch(() => 0), read()]);
+  return converted ? read() : first;
+}
+
 /** Session dimensions, keyed by the name the dashboard asks for. */
 const SESSION_DIMS: Record<string, string> = {
   channel: 's.channel',
@@ -290,8 +302,16 @@ const SESSION_DIMS: Record<string, string> = {
   referrer: 's.referrer',
 };
 
-/** Every dimension `breakdown` accepts. */
-export const BREAKDOWN_DIMENSIONS = [...Object.keys(SESSION_DIMS), 'page', 'goal', 'exit_link'];
+/**
+ * Dimensions read from events. Goals and exit links are a small share of events, so they have their own partial index
+ * (events_actions); SQLite only uses it when the query repeats the index's condition word for word.
+ */
+const ACTIONS = "e.type IN ('goal', 'outbound')";
+const EVENT_DIMS: Record<string, { label: string; where: string }> = {
+  page: { label: 'e.path', where: "e.type = 'pageview'" },
+  goal: { label: 'e.name', where: `e.type = 'goal' AND ${ACTIONS}` },
+  exit_link: { label: 'e.name', where: `e.type = 'outbound' AND ${ACTIONS}` },
+};
 
 export interface BreakdownRow {
   label: string | null;
@@ -338,52 +358,41 @@ export async function breakdown(ctx: Ctx, dim: string, limit = 100): Promise<Bre
     return merge(v.results as any[], r.results as any[]);
   }
 
-  if (dim === 'page') {
+  // Pages count pageviews by path; goals and exit links count those events by name.
+  const ev = EVENT_DIMS[dim];
+  if (ev) {
     const f = filterSql(ctx.filters);
     const join = hasFilters(ctx.filters) ? 'JOIN sessions s ON s.site_id = e.site_id AND s.id = e.session_id' : '';
-    const params = [ctx.site.id, ctx.range.from, ctx.range.to, ...f.params];
-    const base = `FROM events e ${join} WHERE e.site_id = ? AND e.type = 'pageview' AND e.ts >= ? AND e.ts < ?${f.sql}`;
+    const { from, to } = ctx.range;
     const [v, r] = await db.batch([
       db
         .prepare(
-          `SELECT e.path AS label, COUNT(DISTINCT e.visitor_id) AS visitors, COUNT(*) AS pageviews ${base}
+          `SELECT ${ev.label} AS label, COUNT(DISTINCT e.visitor_id) AS visitors, COUNT(*) AS pageviews
+           FROM events e ${join} WHERE e.site_id = ? AND ${ev.where} AND e.ts >= ? AND e.ts < ?${f.sql}
            GROUP BY label ORDER BY visitors DESC LIMIT ${lim}`,
         )
-        .bind(...params),
-      // Revenue from customers who viewed the page during the period.
+        .bind(ctx.site.id, from, to, ...f.params),
+      // Revenue from customers who viewed the page (or completed the goal) during the period. It starts from the few
+      // who paid and looks up only their events: reading every event of the period and then keeping the payers' is
+      // ~20 times the rows. CROSS JOIN and INDEXED BY pin that order, because D1 has no statistics to choose it from
+      // and the wrong plan reads millions of rows.
       db
         .prepare(
-          `SELECT pv.label, SUM(p.amount) AS revenue, COUNT(DISTINCT p.visitor_id) AS customers
-           FROM (SELECT DISTINCT e.path AS label, e.visitor_id ${base}) pv
-           JOIN payments p ON p.site_id = ? AND p.visitor_id = pv.visitor_id AND p.ts >= ? AND p.ts < ?
-           GROUP BY pv.label`,
+          `WITH payers AS MATERIALIZED (
+             SELECT visitor_id, SUM(amount) AS amount FROM payments
+             WHERE site_id = ? AND ts >= ? AND ts < ? AND visitor_id IS NOT NULL GROUP BY visitor_id
+           ), did AS MATERIALIZED (
+             SELECT DISTINCT ${ev.label} AS label, b.visitor_id, b.amount
+             FROM payers b
+             CROSS JOIN sessions s INDEXED BY sessions_visitor
+             CROSS JOIN events e INDEXED BY events_session
+             WHERE s.site_id = ? AND s.visitor_id = b.visitor_id
+               AND e.site_id = ? AND e.session_id = s.id AND e.visitor_id = b.visitor_id
+               AND ${ev.where} AND e.ts >= ? AND e.ts < ?${f.sql}
+           )
+           SELECT label, SUM(amount) AS revenue, COUNT(*) AS customers FROM did GROUP BY label`,
         )
-        .bind(...params, ctx.site.id, ctx.range.from, ctx.range.to),
-    ]);
-    return merge(v.results as any[], r.results as any[]);
-  }
-
-  if (dim === 'exit_link' || dim === 'goal') {
-    const type = dim === 'goal' ? 'goal' : 'outbound';
-    const f = filterSql(ctx.filters);
-    const join = hasFilters(ctx.filters) ? 'JOIN sessions s ON s.site_id = e.site_id AND s.id = e.session_id' : '';
-    const params = [ctx.site.id, type, ctx.range.from, ctx.range.to, ...f.params];
-    const base = `FROM events e ${join} WHERE e.site_id = ? AND e.type = ? AND e.ts >= ? AND e.ts < ?${f.sql}`;
-    const [v, r] = await db.batch([
-      db
-        .prepare(
-          `SELECT e.name AS label, COUNT(DISTINCT e.visitor_id) AS visitors, COUNT(*) AS pageviews ${base}
-           GROUP BY label ORDER BY visitors DESC LIMIT ${lim}`,
-        )
-        .bind(...params),
-      db
-        .prepare(
-          `SELECT g.label, SUM(p.amount) AS revenue, COUNT(DISTINCT p.visitor_id) AS customers
-           FROM (SELECT DISTINCT e.name AS label, e.visitor_id ${base}) g
-           JOIN payments p ON p.site_id = ? AND p.visitor_id = g.visitor_id AND p.ts >= ? AND p.ts < ?
-           GROUP BY g.label`,
-        )
-        .bind(...params, ctx.site.id, ctx.range.from, ctx.range.to),
+        .bind(ctx.site.id, from, to, ctx.site.id, ctx.site.id, from, to, ...f.params),
     ]);
     return merge(v.results as any[], r.results as any[]);
   }
@@ -596,17 +605,24 @@ export interface SiteSpark {
   id: string;
   visitors: number;
   revenue: number;
+  /** The same totals over the equal span just before, for the change shown on the websites page. Left out with `withPrev` false. */
+  prevVisitors?: number;
+  prevRevenue?: number;
   online: number;
   series: { visitors: number; revenue: number }[];
 }
 
 /** Totals and a small visitors/revenue series for every site the user can see, in one round trip. */
-export async function sparklines(db: D1Database, siteIds: string[], period: string, now = Date.now()): Promise<SiteSpark[]> {
+/**
+ * `withPrev` false skips the previous span (two more scans): the websites page asks for it when it opens or the period
+ * changes, and its minute-by-minute refresh keeps the change it already shows.
+ */
+export async function sparklines(db: D1Database, siteIds: string[], period: string, now = Date.now(), withPrev = true): Promise<SiteSpark[]> {
   if (!siteIds.length) return [];
   // D1 allows 100 bound parameters per statement.
   if (siteIds.length > 90) {
     const chunks = [];
-    for (let i = 0; i < siteIds.length; i += 90) chunks.push(sparklines(db, siteIds.slice(i, i + 90), period, now));
+    for (let i = 0; i < siteIds.length; i += 90) chunks.push(sparklines(db, siteIds.slice(i, i + 90), period, now, withPrev));
     return (await Promise.all(chunks)).flat();
   }
   const [span, n] = SPARK_PERIODS[period] ?? SPARK_PERIODS['30d'];
@@ -615,7 +631,7 @@ export async function sparklines(db: D1Database, siteIds: string[], period: stri
   const ids = siteIds.map(() => '?').join(', ');
   const bucket = (col: string) => `MIN(${n - 1}, CAST((${col} - ${from}) / ${width} AS INTEGER))`;
 
-  const [totals, pay, online, vs, rs] = await db.batch([
+  const [totals, pay, online, vs, rs, prevTotals, prevPay] = await db.batch([
     db
       .prepare(`SELECT site_id, COUNT(DISTINCT visitor_id) AS v FROM sessions WHERE site_id IN (${ids}) AND started_at >= ? GROUP BY site_id`)
       .bind(...siteIds, from),
@@ -635,16 +651,28 @@ export async function sparklines(db: D1Database, siteIds: string[], period: stri
     db
       .prepare(`SELECT site_id, ${bucket('ts')} AS b, SUM(amount) AS r FROM payments WHERE site_id IN (${ids}) AND ts >= ? GROUP BY site_id, b`)
       .bind(...siteIds, from),
+    ...(withPrev
+      ? [
+          db
+            .prepare(`SELECT site_id, COUNT(DISTINCT visitor_id) AS v FROM sessions WHERE site_id IN (${ids}) AND started_at >= ? AND started_at < ? GROUP BY site_id`)
+            .bind(...siteIds, from - span, from),
+          db
+            .prepare(`SELECT site_id, SUM(amount) AS r FROM payments WHERE site_id IN (${ids}) AND ts >= ? AND ts < ? GROUP BY site_id`)
+            .bind(...siteIds, from - span, from),
+        ]
+      : []),
   ]);
 
   const byId = (rows: unknown[], field: string) => new Map((rows as any[]).map((r) => [r.site_id, r[field] as number]));
   const v = byId(totals.results, 'v');
   const r = byId(pay.results, 'r');
   const o = byId(online.results, 'n');
+  const pv = prevTotals && byId(prevTotals.results, 'v');
+  const pr = prevPay && byId(prevPay.results, 'r');
   const out = new Map(
     siteIds.map((id) => [
       id,
-      { id, visitors: v.get(id) ?? 0, revenue: r.get(id) ?? 0, online: o.get(id) ?? 0, series: Array.from({ length: n }, () => ({ visitors: 0, revenue: 0 })) },
+      { id, visitors: v.get(id) ?? 0, revenue: r.get(id) ?? 0, ...(pv && pr && { prevVisitors: pv.get(id) ?? 0, prevRevenue: pr.get(id) ?? 0 }), online: o.get(id) ?? 0, series: Array.from({ length: n }, () => ({ visitors: 0, revenue: 0 })) },
     ]),
   );
   for (const row of vs.results as any[]) out.get(row.site_id)!.series[row.b].visitors = row.v;

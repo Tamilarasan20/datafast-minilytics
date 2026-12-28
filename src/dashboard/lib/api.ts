@@ -13,6 +13,9 @@ export async function api<T = any>(path: string, init?: RequestInit & { json?: u
     credentials: 'same-origin',
     headers: init?.json !== undefined ? { 'Content-Type': 'application/json' } : undefined,
     body: init?.json !== undefined ? JSON.stringify(init.json) : init?.body,
+  }).finally(() => {
+    // Whatever was changed (even if the answer got lost on the way), numbers fetched before may no longer hold: see cache.ts.
+    if (init?.method && init.method !== 'GET') window.dispatchEvent(new Event('ml:changed'));
   });
   const data: any = await res.json().catch(() => ({}));
   if (res.status === 401 && !path.startsWith('/api/auth')) {
@@ -34,15 +37,19 @@ export interface Site {
   stripe_webhook_secret?: string | null;
   polar_webhook_secret?: string | null;
   polar_product_ids?: string | null;
+  razorpay_webhook_secret?: string | null;
+  razorpay_filter_ids?: string | null;
+  share_token?: string | null;
   created_at: number;
-  visitors24h?: number;
-  online?: number;
 }
 
 export interface SiteSpark {
   id: string;
   visitors: number;
   revenue: number;
+  /** The same totals over the equal span just before (the change against it is shown on the websites page). */
+  prevVisitors: number;
+  prevRevenue: number;
   online: number;
   series: { visitors: number; revenue: number }[];
 }
@@ -142,7 +149,14 @@ export interface Me {
     plan_status: string;
     plan_until: number | null;
     plan: string | null;
+    /** Set on the account page, shown exactly as typed. null when unset. */
+    displayName: string | null;
   } | null;
+}
+
+/** How the dashboard addresses the owner: the chosen name as typed, else the first word of the Google name. */
+export function greetName(user: Me['user']): string {
+  return user?.displayName?.trim() || user?.name?.trim().split(/\s+/)[0] || '';
 }
 
 export interface PlanInfo {
@@ -158,18 +172,4 @@ export interface PlanInfo {
   supportEmail: string | null;
   /** Monthly subscription offered next to the main plan, when configured. */
   monthly?: { price: string } | null;
-}
-
-export type CrawlerCategory = 'answers' | 'indexing' | 'training';
-
-export interface CrawlerStats {
-  range: { from: number; to: number; granularity: 'hour' | 'day' | 'week' | 'month' };
-  totals: Record<CrawlerCategory, number>;
-  /** Every crawler seen in the active category (for the filter). */
-  crawlers: { name: string; hits: number; domain: string | null }[];
-  /** Keys drawn on the chart, in the same order as `series[].values`. */
-  keys: string[];
-  series: { bucket: string; values: number[] }[];
-  /** Ranked crawlers or pages. */
-  rows: { key: string; hits: number; domain: string | null }[];
 }

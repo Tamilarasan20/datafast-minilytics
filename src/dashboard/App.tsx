@@ -1,13 +1,10 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, Suspense, useCallback, useContext, useEffect, useState } from 'react';
 import { api, type Me } from './lib/api';
-import { Billing } from './pages/Billing';
-import { Dashboard } from './pages/Dashboard';
-import { Landing } from './pages/Landing';
-import { Legal } from './pages/Legal';
-import { Login } from './pages/Login';
-import { Settings } from './pages/Settings';
+import { clearCache } from './lib/cache';
+import { forgetMe, rememberedMe, rememberMe } from './lib/session';
+import { DashboardSkeleton } from './components/Skeleton';
 import { useTheme } from './lib/theme';
-import { Sites } from './pages/Sites';
+import { Account, Billing, Dashboard, Landing, Legal, Login, Settings, SharedDashboard, Sites } from './pages';
 
 export function navigate(to: string, { replace = false }: { replace?: boolean } = {}) {
   // A replaced entry keeps its state, so a page opened from a bookmark still knows there is no in-app page behind it.
@@ -36,7 +33,8 @@ const LEGAL_META = {
   refund: { title: 'Refund Policy | Minilytics', description: 'How refunds work for Minilytics, including the 14-day money-back guarantee.' },
 };
 const LEGAL = /^\/(terms|privacy|refund)\/?$/;
-const APP_PAGE = /^\/(billing(\/.*)?|site\/[\w-]+(\/settings)?\/?)$/;
+const APP_PAGE = /^\/(account\/?|billing(\/.*)?|site\/[\w-]+(\/settings)?\/?)$/;
+const SHARE_PAGE = /^\/share\/([a-z0-9]+)\/?$/;
 
 function setTag(selector: string, create: () => HTMLElement, attr: string, value: string) {
   let el = document.head.querySelector<HTMLElement>(selector);
@@ -82,25 +80,44 @@ export function useMe() {
 
 export function App() {
   const path = usePath();
-  const [me, setMe] = useState<Me | null>(null);
+  const [me, setMe] = useState<Me | null>(rememberedMe);
   usePageMeta(path);
   const theme = useTheme();
   // The public homepage and legal pages stay light; only the app follows the theme.
-  const dark = theme === 'dark' && !!me && !LEGAL.test(path) && !(me.hosted && !me.loggedIn);
+  const share = SHARE_PAGE.exec(path);
+  const dark = theme === 'dark' && !!me && !LEGAL.test(path) && (!!share || !(me.hosted && !me.loggedIn));
+  const known = !!me;
   useEffect(() => {
+    // Until we know who is signed in, keep what index.html painted, so a reload doesn't flash light then dark.
+    if (!known) return;
     document.documentElement.classList.toggle('dark', dark);
+    try {
+      localStorage.setItem('ml_dark', dark ? '1' : '0'); // read by index.html on the next load
+    } catch {}
     setTag('meta[name="theme-color"]', meta('theme-color'), 'content', dark ? '#09090b' : '#ffffff');
-  }, [dark]);
+  }, [dark, known]);
 
   const refresh = useCallback(async () => {
-    const r = await api<Me>('/api/auth/me').catch(() => ({ loggedIn: false, hosted: false, user: null }) as Me);
-    setMe(r);
-    return r;
+    // index.html already asked who is signed in, while this script was downloading. That answer is good for one use.
+    const early = window.mlMe;
+    window.mlMe = undefined;
+    const r = (await early?.catch(() => null)) ?? (await api<Me>('/api/auth/me').catch(() => null));
+    // Couldn't ask: carry on as the last known account (its requests will say so if the session is over).
+    const next: Me = r ?? rememberedMe() ?? { loggedIn: false, hosted: false, user: null };
+    if (r) {
+      // Numbers kept from another account, or from before the session ended, must not show.
+      const before = rememberedMe();
+      if (before && before.user?.id !== r.user?.id) clearCache();
+      if (r.loggedIn) rememberMe(r);
+      else forgetMe();
+    }
+    setMe(next);
+    return next;
   }, []);
 
   useEffect(() => {
     refresh();
-    const out = () => setMe((m) => (m ? { ...m, loggedIn: false, user: null } : m));
+    const out = () => (forgetMe(), setMe((m) => (m ? { ...m, loggedIn: false, user: null } : m)));
     window.addEventListener('ml:logout', out);
     return () => window.removeEventListener('ml:logout', out);
   }, [refresh]);
@@ -120,14 +137,36 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId]);
 
-  if (!me) return null;
+  // Once a page is up, get the ones people go to next, so opening them doesn't wait for a download.
+  const inApp = !!me?.loggedIn;
+  useEffect(() => {
+    if (!inApp) return;
+    const t = setTimeout(() => [Dashboard, Sites, Settings, Account].forEach((p) => p.preload()), 1500);
+    return () => clearTimeout(t);
+  }, [inApp]);
 
   const legal = LEGAL.exec(path);
-  if (legal) return <Legal page={legal[1] as 'terms' | 'privacy' | 'refund'} />;
+  if (legal)
+    return (
+      <Suspense>
+        <Legal page={legal[1] as 'terms' | 'privacy' | 'refund'} />
+      </Suspense>
+    );
+
+  if (!me) return null;
+
+  // Public dashboards open for anyone, signed in or not.
+  if (share)
+    return (
+      <Suspense fallback={<DashboardSkeleton />}>
+        <SharedDashboard token={share[1]} />
+      </Suspense>
+    );
 
   if (path !== '/' && !APP_PAGE.test(path)) return <NotFound />;
 
   let page;
+  let waiting = null;
   if (!me.loggedIn) {
     page = me.hosted ? <Landing /> : <Login onLogin={refresh} />;
   } else if (me.hosted && !me.user?.paid) {
@@ -135,10 +174,18 @@ export function App() {
     page = <Billing />;
   } else if (path.startsWith('/billing')) {
     page = <Billing />;
+  } else if (/^\/account\/?$/.test(path)) {
+    page = <Account />;
   } else {
     const settings = /^\/site\/([\w-]+)\/settings\/?$/.exec(path);
     const site = /^\/site\/([\w-]+)\/?$/.exec(path);
+    if (site) waiting = <DashboardSkeleton />;
     page = settings ? <Settings siteId={settings[1]} /> : site ? <Dashboard siteId={site[1]} /> : <Sites />;
   }
-  return <MeContext.Provider value={{ me, refresh }}>{page}</MeContext.Provider>;
+  return (
+    // Keyed by account: nothing a page holds may carry over to another one.
+    <MeContext.Provider key={me.user?.id} value={{ me, refresh }}>
+      <Suspense fallback={waiting}>{page}</Suspense>
+    </MeContext.Provider>
+  );
 }

@@ -4,6 +4,13 @@ Revenue-first web analytics for your own websites, inspired by DataFast. It show
 tweet, article, Google page or AI assistant), what they did, and **which source made you money**. It runs on
 Cloudflare's free plan.
 
+Built by [Surendra Pandar](https://x.com/surendra_pandar). Say hi, share what you build with it, or follow along as it grows:
+
+<p>
+  <a href="https://x.com/surendra_pandar"><img src="https://img.shields.io/badge/Follow-%40surendra__pandar-000000?style=flat&logo=x&logoColor=white" alt="Follow @surendra_pandar on X"></a>
+  <a href="https://www.linkedin.com/in/surendra-pandar/"><img src="https://img.shields.io/badge/Connect-LinkedIn-0A66C2?style=flat&logo=linkedin&logoColor=white" alt="Connect on LinkedIn"></a>
+</p>
+
 ![Dashboard](docs/dashboard.png)
 
 ## Sponsors
@@ -96,7 +103,7 @@ If Wrangler asks *"Would you like Wrangler to add it on your behalf?"*, answer *
 
 ```bash
 npx wrangler secret put ADMIN_PASSWORD     # the password you'll log in with (use a strong one)
-npx wrangler secret put SESSION_SECRET     # any long random text, e.g. the output of: openssl rand -hex 32
+npx wrangler secret put SESSION_SECRET     # any random text at least 32 characters long, e.g. the output of: openssl rand -hex 32
 ```
 
 Typing is hidden; that's normal. If asked *"There doesn't seem to be a Worker called minilytics… create it?"*, answer **Yes**.
@@ -273,6 +280,24 @@ Polar revenue includes paid orders after discounts and before tax, with full and
 
 To backfill earlier payments, open **Import past Polar orders** in the same panel and enter a Polar organization access token with `orders:read`. Use a dedicated test site for Sandbox data. Imports merge orders already received by webhook. For historical orders, the import uses the order's creation date for the sale and its last-modified date for any cumulative refund without a matching webhook.
 
+### Razorpay
+
+1. In Razorpay **Account & Settings → Webhooks**, add `https://YOUR-HOST/api/webhooks/razorpay/SITE_ID`, type a secret, and select `payment.captured`, `order.paid`, `payment_link.paid`, `subscription.charged` and `refund.processed`. Paste the same secret in **Settings & install → Connect payments → Razorpay**.
+2. Pass the visitor as **notes** on the order, payment link or subscription (or the Checkout `notes` option), from the `ml_vid` and `ml_sid` cookies:
+
+```ts
+await razorpay.orders.create({
+  amount: 49900, currency: 'INR',
+  notes: { ml_visitor_id: jar.get('ml_vid')?.value ?? '', ml_session_id: jar.get('ml_sid')?.value ?? '' },
+});
+```
+
+3. For payment links, set `callback_url` to a tracked page such as `https://yoursite.com/thanks` with `callback_method: 'get'`. Razorpay adds `?razorpay_payment_id=…`, which matches the payment on the return page even without notes. Clicks on `rzp.io` / `razorpay.com` links also feed the timing fallback.
+
+Notes are read from the payment, order, payment link and subscription, and one payment arriving as several events (`payment.captured` + `order.paid`) is counted once. Payments are converted to the site's currency like other providers, and each refund (including partial ones) is subtracted.
+
+One Razorpay account selling for several sites? Every webhook receives every payment. A payment is skipped by sites it clearly isn't for (the buyer was only seen on another site, or the customer only paid on another site). To make it explicit, add `ml_site_id: '<SITE_ID>'` to the notes, or list the site's payment link (`plink_…`) and plan (`plan_…`) IDs in its settings.
+
 ### How credit is given
 
 A payment goes to the paying visitor's last visit that came from a real source (last non-direct
@@ -292,55 +317,17 @@ curl -X POST https://YOUR-HOST/api/v1/payments -H "Authorization: Bearer ml_..."
   -d '{"transaction_id":"txn_1","amount":29.99,"currency":"USD","visitor_id":"<ml_vid cookie>","email":"jane@acme.com"}'
 ```
 
-## AI crawlers (AI visibility)
+### Payment notifications
 
-The dashboard's **AI crawlers** card shows which AI assistants, search crawlers and training bots read your pages, split
-into three tabs:
+Get a push notification on your phone or computer when someone pays, with who paid and where they came from
+("💰 +$29.00 · ShipKit — Jane · via X (launch)"). In site Settings → **Notifications**, click **Turn on for this
+device**. On iPhone and iPad, first add Minilytics to the Home Screen (Share → Add to Home Screen, iOS 16.4+) and turn
+it on from the installed app.
 
-- **AI answers**: fetched live because someone asked an AI a question (ChatGPT-User, Claude-User, Perplexity-User, DuckAssistBot…)
-- **Indexing**: search crawlers building the index AI answers draw on (OAI-SearchBot, Claude-SearchBot, PerplexityBot, Googlebot, Bingbot…)
-- **Training**: crawlers collecting data to train models (GPTBot, ClaudeBot, Amazonbot, Meta-ExternalAgent, CCBot…)
+Each device chooses new payments, renewals and/or refunds, and can mute single sites. Standard Web Push, with nothing
+to configure: the instance creates its own keys on first use, and messages are end-to-end encrypted, so the push
+service (Apple, Google, Mozilla) can't read them. Set `SUPPORT_EMAIL` to give push services a contact for your instance.
 
-Each tab has a daily chart per crawler or per page, a crawler/page filter and a ranked list. The full list of
-user agents is in `src/shared/crawlers.ts`.
-
-Crawlers don't run JavaScript, so the tracker can't see them: your server reports them with the site's API key.
-Settings → AI crawlers has a copy-paste Vercel middleware; from any other server:
-
-```bash
-curl -X POST https://YOUR-HOST/api/v1/crawlers -H "Authorization: Bearer ml_..." -H "Content-Type: application/json" \
-  -d '{"ua":"<User-Agent header>","path":"/pricing?via=app"}'
-```
-
-Unknown user agents are ignored, and up to 100 hits can be sent at once as `{"hits":[{"ua","path","ts"}]}`. Counts are
-what each request *claims* to be (user agents aren't verified against the companies' IP ranges), and Google answers
-in Gemini mostly fetch as the regular Googlebot, so Gemini's "AI answers" count is partial.
-
-## Ask an AI assistant (MCP)
-
-Every site has a read-only [MCP](https://modelcontextprotocol.io) server at `https://YOUR-HOST/api/mcp`, authenticated with
-the site's API key, so Claude, Cursor and other MCP clients can answer questions like "which sources made money this month?"
-or "is ChatGPT reading our pricing page?". Settings → AI assistants (MCP) has copy-paste setup:
-
-```bash
-claude mcp add --transport http minilytics https://YOUR-HOST/api/mcp --header "Authorization: Bearer ml_..."
-```
-
-Clients that can't send headers (e.g. a claude.ai custom connector) can use `https://YOUR-HOST/api/mcp/ml_...`; that URL
-contains the key, so keep it private.
-
-| Tool | What it returns |
-|---|---|
-| `get_site` | Name, domain, timezone, currency |
-| `get_overview` | Visitors, revenue, conversion… vs the previous period, plus a time series |
-| `get_breakdown` | Top channels, sources, campaigns, pages, countries, devices, goals, outbound links… with revenue |
-| `get_realtime` | Who is on the site now and the last 30 minutes of activity |
-| `get_customers` | Payments with what brought each buyer |
-| `list_funnels` / `get_funnel` | Saved or ad-hoc funnels with step conversion |
-| `get_ai_crawlers` | AI answers / indexing / training crawler hits by crawler or page |
-
-All tools take an optional `period` (`today`, `7d`, `30d`, `90d`, `12m`, `all`, or `custom` with `from`/`to`) and, where it
-makes sense, `filters` such as `{"channel":"AI"}`. Amounts are in major units of the site currency.
 ## Import from DataFast or Plausible
 
 You can import historical analytics and revenue attribution into Minilytics from DataFast or Plausible export archives (`.zip`) or individual report `.csv` files.
@@ -360,6 +347,14 @@ npm run import:datafast -- --site <site-id> ./datafast-export.zip
 # Production Cloudflare D1 database:
 npm run import:datafast -- --site <site-id> --remote ./datafast-export.zip
 ```
+
+## Share a public dashboard
+
+In site Settings → **Public dashboard**, turn the switch on and copy the link (`https://YOUR-HOST/share/<token>`).
+Anyone with it sees the same dashboard as you, read-only and without signing in: chart, sources, pages, locations,
+devices, goals, funnels, the live map and bot analytics. Visitors stay anonymous: names and emails are stripped, and the
+Users and Journey tabs and visitor profiles aren't part of the public page. Turning the switch off kills the link for
+good; turning it back on makes a new one.
 
 ## Use it from AI assistants (MCP)
 
@@ -422,6 +417,8 @@ See the [bot analytics guide](docs/bot-analytics.md) for live server-side tracki
 ## Contributing
 
 Issues and pull requests are welcome. Before opening a PR, run `npm run typecheck && npm test`.
+
+Questions, ideas or feedback? Reach me on [X (@surendra_pandar)](https://x.com/surendra_pandar) or [LinkedIn](https://www.linkedin.com/in/surendra-pandar/).
 
 ## License
 

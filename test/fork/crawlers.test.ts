@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { classifyCrawler, CRAWLER_PREFILTER, CRAWLERS } from '../src/shared/crawlers';
-import { crawlerPath } from '../src/worker/crawlers';
+import { classifyCrawler, CRAWLER_PREFILTER, CRAWLERS } from '../../src/shared/fork/crawlers';
+import { crawlerPath } from '../../src/worker/fork/crawlers';
 
 const UA = {
   chatgptUser: 'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot',

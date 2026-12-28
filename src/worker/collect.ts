@@ -1,6 +1,7 @@
 import type { Context } from 'hono';
 import { classify } from '../shared/sources';
 import { polarCheckoutId } from '../shared/polar';
+import { razorpayPaymentId } from '../shared/razorpay';
 import { siteOwnerActive } from './auth';
 import { getSite, type AppEnv, type Site } from './env';
 import { cookielessIds, type VisitHints } from './cookieless';
@@ -239,9 +240,15 @@ function claimPayment(db: D1Database, siteId: string, vid: string, url: URL, now
   const q = url.searchParams;
   const legacyId = q.get('payment_id') ?? q.get('subscription_id') ?? q.get('session_id');
   const legacy = legacyId && /^(pay|sub)_[\w-]{4,64}$|^cs_(test|live)_\w{4,200}$/.test(legacyId);
-  const paymentId = legacy ? legacyId : polarCheckoutId(q.get('checkout_id'));
+  const razorpay = q.get('razorpay_payment_id');
+  const razorpayId = razorpay && /^pay_\w{4,64}$/.test(razorpay) ? razorpayPaymentId(razorpay) : null;
+  const paymentId = legacy ? legacyId : razorpayId ?? polarCheckoutId(q.get('checkout_id'));
   if (!paymentId) return [];
-  const match = legacy ? '? IN (id, subscription_id, checkout_id)' : "provider = 'polar' AND checkout_id = ?";
+  const match = legacy
+    ? '? IN (id, subscription_id, checkout_id)'
+    : razorpayId
+      ? "provider = 'razorpay' AND id = ?"
+      : "provider = 'polar' AND checkout_id = ?";
   return [
     db
       .prepare('INSERT OR IGNORE INTO payment_claims (site_id, payment_id, visitor_id, ts) VALUES (?, ?, ?, ?)')
@@ -321,12 +328,15 @@ function newSession(
 
   return [
     db.prepare('INSERT OR IGNORE INTO visitors (site_id, id, first_seen) VALUES (?, ?, ?)').bind(site.id, body.vid, now),
+    // The first pageview is counted in the insert itself: a separate UPDATE costs one more D1 row written per visit.
+    // When two first events race (pageview + goal), the loser finds the row there and only adds its own pageview.
     db
       .prepare(
-        `INSERT OR IGNORE INTO sessions (site_id, id, visitor_id, started_at, last_seen_at, pageviews, hostname, entry_page, exit_page,
+        `INSERT INTO sessions (site_id, id, visitor_id, started_at, last_seen_at, pageviews, hostname, entry_page, exit_page,
           referrer, referrer_domain, source, channel, utm_source, utm_medium, utm_campaign, utm_term, utm_content, ref,
           country, region, city, browser, os, device, lat, lon)
-         VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (site_id, id) DO UPDATE SET pageviews = pageviews + 1 WHERE excluded.pageviews > 0`,
       )
       .bind(
         site.id,
@@ -334,6 +344,7 @@ function newSession(
         body.vid,
         now,
         now,
+        pageviews,
         stripWww(url.hostname),
         path,
         path,
@@ -356,9 +367,5 @@ function newSession(
         geo.lat,
         geo.lon,
       ),
-    // Separate statement so concurrent first events (pageview + goal racing) never double count.
-    ...(pageviews
-      ? [db.prepare('UPDATE sessions SET pageviews = pageviews + 1 WHERE site_id = ? AND id = ?').bind(site.id, body.sid)]
-      : []),
   ];
 }
