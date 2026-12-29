@@ -20,6 +20,9 @@ and deploys to Cloudflare. If anything fails, `main` and the live site don't cha
    | `migrations/0006_crawlers.sql` | The `crawler_hits` table (already applied: don't rename it) |
    | `fork/` | Build, Cloudflare config (with the database id) and the check for this rule |
 
+   The sponsors, the original author's note and his links are left out of the built site by `fork/owner.ts`, and GitHub shows
+   `.github/README.md` instead of upstream's README. If upstream rewrites those parts, the build stops until `owner.ts` is updated.
+
    `fork/check-clean.sh` runs on every PR and fails if an upstream file was changed.
 
 2. **Merge PRs that contain upstream commits with "Create a merge commit"**, never squash or rebase. Squashing loses the link

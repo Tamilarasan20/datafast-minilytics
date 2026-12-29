@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { mergeConfig, type Plugin } from 'vite';
 import upstream from '../vite.config';
+import { forkOwner } from './owner';
 
 /**
  * Upstream's build, with the components below replaced by the wrappers in src/dashboard/fork, so upstream's own files
@@ -37,4 +38,4 @@ function forkSwaps(): Plugin {
   };
 }
 
-export default mergeConfig(upstream, { plugins: [forkSwaps()] });
+export default mergeConfig(upstream, { plugins: [forkSwaps(), forkOwner()] });
